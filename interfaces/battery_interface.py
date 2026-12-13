@@ -35,3 +35,14 @@ class BatteryInterface(ABC):
     def get_total_discharged_kwh(self) -> float:
         """Return the total energy discharged in kWh."""
         pass
+
+    # Batteries that are not controlled over Modbus have nothing to take or give
+    # back, so these default to doing nothing.
+    def acquire_control(self) -> None:
+        """Take control of the battery so it follows the setpoints written to it."""
+
+    def release(self) -> None:
+        """Hand control back to the battery's own firmware (self-control)."""
+
+    def shutdown(self) -> None:
+        """Release the battery and close its connection on exit."""

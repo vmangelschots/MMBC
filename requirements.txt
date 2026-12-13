@@ -1,4 +1,6 @@
-pymodbus
-requests
-python-dotenv
-paho-mqtt
+# Runtime dependencies, pinned so every image build is reproducible.
+# Dependabot proposes updates (see .github/dependabot.yml).
+paho-mqtt==2.2.0
+pymodbus==3.16.3
+python-dotenv==1.2.4
+requests==2.34.2

@@ -1,0 +1,21 @@
+[project]
+name = "mmbc"
+description = "Multiple Marstek Battery Controller"
+requires-python = ">=3.11"
+dynamic = ["version"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 160
+extend-exclude = ["openspec"]
+
+[tool.ruff.lint]
+# pyflakes, pycodestyle errors, isort-free basics, bugbear and pyupgrade
+select = ["E", "F", "W", "B", "UP"]
+# Optional no-op hooks on the interfaces are intentional.
+ignore = ["B027"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

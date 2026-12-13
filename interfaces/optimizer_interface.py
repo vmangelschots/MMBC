@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 class Suggestion:
     """A battery action suggested by an external optimizer.
 
-    action    — one of "charge", "discharge", "hold" or "normal"
+    action    — one of "charge", "discharge", "holddischarge" (formerly "hold") or "normal"
     charge    — suggested charge power in watts (0 when not applicable)
     discharge — suggested discharge power in watts (0 when not applicable)
     actionable — False when the optimizer says the suggestion should not be acted on

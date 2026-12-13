@@ -1,7 +1,18 @@
-# Bytecode
+# Only the application code and requirements.txt belong in the image.
+.git/
+.github/
+.claude/
+openspec/
+tests/
+*.md
+pyproject.toml
+requirements-dev.txt
+
+# Bytecode and tool caches
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
 
 # Logs and debug output
 *.log
@@ -9,6 +20,8 @@ __pycache__/
 # Environment files
 .env
 *.env
+.venv/
+venv/
 
 # OS junk
 .DS_Store
@@ -16,6 +29,5 @@ __pycache__/
 # Editor folders
 .vscode/
 .idea/
-
-# Tests
-tests/
+Dockerfile
+.dockerignore

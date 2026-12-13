@@ -1,3 +1,4 @@
+import threading
 from pymodbus.client import ModbusTcpClient
 from interfaces.battery_interface import BatteryInterface
 from utils.logger import get_logger
@@ -26,12 +27,20 @@ class VenusBattery(BatteryInterface):
         self.last_written_values = {}  # register_address -> value
         self.self_control = False  # Flag to indicate if the battery is in self-control mode
         self.logger = get_logger('VenusBattery')
+        # The control loop and the MQTT publisher run on different threads and both
+        # talk to the battery. The pymodbus sync client is not thread-safe, so every
+        # request goes through this lock. Re-entrant because writes call _connect().
+        self._lock = threading.RLock()
         self._connect()
         self._write_if_changed(REG_RS484_CONTROL_MODE, BATTERY_MODBUS_CONTROL)
         self.last_control_mode_check = datetime.now()
         self.released = False  # Flag to indicate if the battery has released control
 
     def _connect(self):
+        with self._lock:
+            self._connect_locked()
+
+    def _connect_locked(self):
         now = datetime.now()
         if not self.client:
             self.client = ModbusTcpClient(host=self.ip, port=self.port)
@@ -50,6 +59,9 @@ class VenusBattery(BatteryInterface):
             if self.client.connect():
                 self.connected = True
                 self.retry_backoff = 1
+                # The battery may have rebooted while we were away and lost what we
+                # wrote, so write every register again instead of trusting the cache.
+                self.last_written_values.clear()
                 self.logger.info(f"[{self.name}] Connected to battery at {self.ip}")
             else:
                 self.connected = False
@@ -61,7 +73,9 @@ class VenusBattery(BatteryInterface):
             self.logger.error(f"[{self.name}] Exception while connecting: {e}")
 
     def _write_if_changed(self, address: int, value: int) -> None:
-        if self.last_written_values.get(address) != value:
+        with self._lock:
+            if self.last_written_values.get(address) == value:
+                return
             try:
                 result = self.client.write_register(address=address, value=value, device_id=self.unit_id)
             except Exception as e:
@@ -116,27 +130,29 @@ class VenusBattery(BatteryInterface):
         self._write_if_changed(REG_DISCHARGE_SETPOINT, 0)
         self.current_power = 0
 
-    def aquire_control(self) -> None:
-        self.logger.info(f"[{self.name}] Aquiring control")
+    def acquire_control(self) -> None:
+        self.logger.info(f"[{self.name}] Acquiring control")
         self.released = False
         self._connect()
         # Ensure control mode is set correctly
         self._check_control_mode()
         self.last_control_mode_check = datetime.now()
+
     def release(self) -> None:
         self.logger.info(f"[{self.name}] Releasing control")
         self.released = True
         self._connect()
         self._write_if_changed(REG_RS484_CONTROL_MODE, BATTERY_MODBUS_CONTROL_RELEASE)
+
     def shutdown(self):
         try:
-            self._connect()
-            self.release()
-            self.client.close()
-            self.connected = False
-            print(f"[{self.name}] RS485 control released.")
+            with self._lock:
+                self.release()
+                self.client.close()
+                self.connected = False
+            self.logger.info(f"[{self.name}] RS485 control released.")
         except Exception as e:
-            print(f"[{self.name}] Failed to release RS485 control: {e}")
+            self.logger.error(f"[{self.name}] Failed to release RS485 control: {e}")
 
     def _check_control_mode(self):
         try:
@@ -152,18 +168,19 @@ class VenusBattery(BatteryInterface):
             self.logger.error(f"[{self.name}] Failed to check/reset control mode: {e}")
 
     def _safe_read(self, address, count=1):
-        self._connect()
-        if not self.client.connected:
-            return None
-        try:
-            result = self.client.read_holding_registers(address=address, count=count, device_id=self.unit_id)
-            if result.isError() or not result.registers or len(result.registers) < count:
-                self.logger.warning(f"[{self.name}] Failed Modbus read at {address}")
+        with self._lock:
+            self._connect()
+            if not self.client.connected:
                 return None
-            return result.registers
-        except Exception as e:
-            self.logger.error(f"[{self.name}] Exception during read at {address}: {e}")
-            return None
+            try:
+                result = self.client.read_holding_registers(address=address, count=count, device_id=self.unit_id)
+                if result.isError() or not result.registers or len(result.registers) < count:
+                    self.logger.warning(f"[{self.name}] Failed Modbus read at {address}")
+                    return None
+                return result.registers
+            except Exception as e:
+                self.logger.error(f"[{self.name}] Exception during read at {address}: {e}")
+                return None
 
     def get_total_charged_kwh(self) -> float:
         registers = self._safe_read(33000, count=2)

@@ -5,7 +5,7 @@ from utils.logger import get_logger
 
 ACTION_CHARGE = "charge"
 ACTION_DISCHARGE = "discharge"
-ACTION_HOLD = "hold"
+ACTION_HOLD = "holddischarge"  # "hold" in older EVCC versions
 ACTION_NORMAL = "normal"
 
 
@@ -15,7 +15,7 @@ class EvccOptimizer(OptimizerInterface):
     EVCC exposes its state at `<host>/api/state`. Every controllable battery under
     `battery.devices` carries a `suggestion` object, for example:
 
-        {"action": "hold", "charge": 0, "discharge": 0, "actionable": true}
+        {"action": "holddischarge", "charge": 0, "discharge": 0, "actionable": true}
 
     The optimizer recalculates on 15 minute slots, so the state is polled at most
     once every `poll_interval` seconds and reused in between.
