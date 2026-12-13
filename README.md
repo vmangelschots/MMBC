@@ -210,7 +210,7 @@ ruff check .
 pytest
 ```
 
-The tests run against stub batteries and meters, no hardware needed. CI runs the same checks on every pull request and push.
+The tests run against stub batteries and meters, no hardware needed. The intended behaviour is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec) in `openspec/specs/`; changes go through `openspec/changes/`. CI runs the same checks on every pull request and push.
 
 ### Releasing
 

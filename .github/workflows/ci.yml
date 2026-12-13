@@ -35,6 +35,10 @@ jobs:
       - name: Pytest
         run: pytest
 
+      # Same version as the generated skills in .claude/; bump both with `openspec update`.
+      - name: OpenSpec
+        run: npx --yes @fission-ai/openspec@1.14.3 validate --all --strict --no-interactive
+
   docker:
     name: Docker image
     needs: test

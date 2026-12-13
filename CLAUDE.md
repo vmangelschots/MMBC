@@ -28,9 +28,13 @@ docker run --env-file .env --restart unless-stopped ghcr.io/vmangelschots/mmbc:l
 
 Tests live in `tests/` and use the stub battery/meter/optimizer in `tests/conftest.py`; drive the controller with `Controller.run_once()`. Add a test for every behaviour change.
 
+## OpenSpec
+
+Behaviour is specified in `openspec/specs/<capability>/spec.md` (battery-control, battery-modes, grid-import-limit, evcc-optimizer, mqtt-interface, venus-modbus, configuration). Project rules for changes are in `openspec/config.yaml`. For a new feature or a behaviour change, start a change with `/opsx:propose`, implement with `/opsx:apply` and archive with `/opsx:archive`, which merges the delta specs into the main specs. Keep the specs in sync with the code: when behaviour changes outside a change proposal, update the spec in the same commit. `openspec validate --all --strict` runs in CI.
+
 ## CI/CD and releases
 
-`.github/workflows/ci.yml` runs ruff + pytest, then builds the multi-arch Docker image. Pull requests only build (amd64), pushes to `main` publish `:edge`, and a `vX.Y.Z` tag publishes `:X.Y.Z`, `:X.Y`, `:latest` and creates a GitHub release from the matching `CHANGELOG.md` section (the release job fails if that section is missing). The version is the git tag; the image gets it as `MMBC_VERSION`. Dependencies in `requirements.txt` are pinned and updated by Dependabot. Record user-facing changes under `## [Unreleased]` in `CHANGELOG.md`.
+`.github/workflows/ci.yml` runs ruff, pytest and OpenSpec validation, then builds the multi-arch Docker image. Pull requests only build (amd64), pushes to `main` publish `:edge`, and a `vX.Y.Z` tag publishes `:X.Y.Z`, `:X.Y`, `:latest` and creates a GitHub release from the matching `CHANGELOG.md` section (the release job fails if that section is missing). The version is the git tag; the image gets it as `MMBC_VERSION`. Dependencies in `requirements.txt` are pinned and updated by Dependabot. Record user-facing changes under `## [Unreleased]` in `CHANGELOG.md`.
 
 ## Configuration
 
