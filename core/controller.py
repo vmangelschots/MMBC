@@ -13,12 +13,15 @@ BATTERY_HOLD = 2
 BATTERY_CHARGE = 3
 BATTERY_SELFCONTROL = 4
 BATTERY_EVCC = 5
+# Modes an external system (EVCC) may temporarily force on top of the selected mode.
+OVERRIDE_MODES = (BATTERY_HOLD, BATTERY_CHARGE)
 CHARGING = 1
 DISCHARGING = 2
 
 EVCC_CHARGE = "charge"
 EVCC_DISCHARGE = "discharge"
-EVCC_HOLD = "hold"
+# EVCC renamed "hold" to "holddischarge"; the old name is kept for older EVCC versions.
+EVCC_HOLD = ("holddischarge", "hold")
 
 class Controller:
     def __init__(self, meter: MeterInterface, batteries: list[BatteryInterface], interval_seconds: int = 5, initial_mode: int = BATTERY_NORMAL, self_control_available: bool = True, grid_max_import: int | None = None, optimizer: OptimizerInterface | None = None):
@@ -40,7 +43,9 @@ class Controller:
         # what the controller last told the batteries to do, for reporting over MQTT
         self.last_action = "idle"
         self.last_action_power = 0  # total target power in watts, always positive
-        self.mode = initial_mode
+        self.base_mode = BATTERY_NORMAL  # the mode that was selected (HA/MQTT)
+        self.override_mode = None  # temporary external override (EVCC), None = none
+        self.mode = None  # the mode actually running, set by _apply_mode()
         self.logger = get_logger('Controller')
         if self.grid_max_import is not None:
             if self.meter:
@@ -136,7 +141,7 @@ class Controller:
             surplus = power if flow == CHARGING else 0
             target = max(suggestion.charge, surplus)
             self._charge(self._cap_charge_power(target, adjusted_power))
-        elif suggestion.action == EVCC_HOLD:
+        elif suggestion.action in EVCC_HOLD:
             # Hold means do not discharge. A solar surplus is still used to charge.
             self._run_hold(adjusted_power, power, flow)
         elif suggestion.action == EVCC_DISCHARGE:
@@ -157,7 +162,7 @@ class Controller:
             self.logger.warning("No usable EVCC suggestion, falling back to normal mode")
         elif not suggestion.actionable:
             self.logger.info(f"EVCC suggests '{suggestion.action}' but marked it not actionable, falling back to normal mode")
-        elif suggestion.action in (EVCC_CHARGE, EVCC_DISCHARGE, EVCC_HOLD):
+        elif suggestion.action in (EVCC_CHARGE, EVCC_DISCHARGE, *EVCC_HOLD):
             self.logger.info(f"EVCC suggests '{suggestion.action}' (charge {suggestion.charge}W, discharge {suggestion.discharge}W)")
         else:
             self.logger.info(f"EVCC suggests '{suggestion.action}', treating it as normal mode")
@@ -197,22 +202,59 @@ class Controller:
     def evcc_available(self) -> bool:
         return self.optimizer is not None
 
-    def set_battery_mode(self, mode: int = BATTERY_NORMAL):
+    def _resolve_mode(self, mode: int) -> int:
+        """Fall back to Normal for modes that are not available in this setup."""
         if mode == BATTERY_EVCC and not self.evcc_available:
             self.logger.warning("EVCC mode requested but no EVCC optimizer is configured. Falling back to Normal.")
-            mode = BATTERY_NORMAL
+            return BATTERY_NORMAL
+        if mode == BATTERY_SELFCONTROL and not self.self_control_available:
+            self.logger.warning("Self-control mode requested but not available. Falling back to Normal.")
+            return BATTERY_NORMAL
+        return mode
+
+    def set_battery_mode(self, mode: int = BATTERY_NORMAL):
+        """Select the mode MMBC runs. Also drops any external override."""
+        mode = self._resolve_mode(mode)
+        if self.override_mode is not None:
+            self.logger.info(f"Mode {mode} selected while external override {self.override_mode} was active. Dropping the override.")
+            self.override_mode = None
+        self.base_mode = mode
+        self._apply_mode()
+
+    def set_override_mode(self, mode: int | None):
+        """Temporarily force Hold or Charge on top of the selected mode.
+
+        Used by EVCC, which blocks discharging while it fast-charges a car and then
+        wants MMBC back the way it was. EVCC does not know which mode was selected
+        (it could be Normal, Selfcontrol or Evcc), so `None` releases the override
+        and returns to whatever `base_mode` is, instead of forcing Normal.
+        """
+        if mode is not None and mode not in OVERRIDE_MODES:
+            self.logger.warning(f"Ignoring override mode {mode}: only Hold ({BATTERY_HOLD}) and Charge ({BATTERY_CHARGE}) can be forced externally.")
+            return
+        if mode == self.override_mode:
+            return
+
+        self.override_mode = mode
+        if mode is None:
+            self.logger.info(f"External override released, returning to selected mode {self.base_mode}.")
+        else:
+            self.logger.info(f"External override set to mode {mode}, selected mode {self.base_mode} is remembered.")
+        self._apply_mode()
+
+    def _apply_mode(self):
+        """Run the override if there is one, otherwise the selected mode."""
+        mode = self.override_mode if self.override_mode is not None else self.base_mode
+        if mode == self.mode:
+            return
 
         if mode == BATTERY_EVCC:
             self.last_evcc_action = None  # log the first suggestion after every switch
 
         if mode == BATTERY_SELFCONTROL:
-            if not self.self_control_available:
-                self.logger.warning("Self-control mode requested but not available. Falling back to Normal.")
-                mode = BATTERY_NORMAL
-            else:
-                for b in self.batteries:
-                    b.release()
-                self.logger.info("Self-control mode enabled. All batteries will control themselves.")
+            for b in self.batteries:
+                b.release()
+            self.logger.info("Self-control mode enabled. All batteries will control themselves.")
         else:
             for b in self.batteries:
                 b.aquire_control()

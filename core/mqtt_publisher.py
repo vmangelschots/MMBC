@@ -2,7 +2,7 @@ import time
 import threading
 import paho.mqtt.client as mqtt
 from core.config_loader import get_config_value
-from core.controller import BATTERY_EVCC
+from core.controller import BATTERY_EVCC, BATTERY_NORMAL, OVERRIDE_MODES
 import os
 import json
 from dotenv import load_dotenv
@@ -22,6 +22,12 @@ HA_DISCOVERY_PREFIX = "homeassistant"
 DEVICE_ID = "MMBC_Combined_Battery"
 DEVICE_NAME = "MMBC Combined Battery"
 
+CONTROL_TOPIC = "mmbc/control/batterymode"
+OVERRIDE_TOPIC = "mmbc/control/override"
+STATUS_TOPIC = "mmbc/status/batterymode"
+SELECTED_STATUS_TOPIC = "mmbc/status/selectedmode"
+OVERRIDE_STATUS_TOPIC = "mmbc/status/override"
+
 class MqttPublisher:
     def __init__(self,controller, batteries, interval=10):
         self.controller = controller
@@ -36,28 +42,67 @@ class MqttPublisher:
     MODE_LABELS = {1: "Normal", 2: "Hold", 3: "Charge", 4: "Selfcontrol", 5: "Evcc"}
     MODE_VALUES = {label.lower(): value for value, label in MODE_LABELS.items()}
 
-    def _publish_initial_mode(self):
-        label = self.MODE_LABELS.get(self.controller.mode, "Selfcontrol")
-        self.client.publish("mmbc/status/batterymode", label, retain=True)
-        self.logger.info(f"[MQTT] Initial battery mode published: {label}")
+    # Payloads on the override topic that mean "release the override"
+    RELEASE_PAYLOADS = ("", "none", "off", "release", "normal", str(BATTERY_NORMAL))
+
+    def _publish_mode_state(self):
+        """Publish the mode MMBC runs, the one that was selected, and the override.
+
+        The controller can refuse a mode (e.g. selfcontrol or evcc when unavailable)
+        and an override can be running on top of the selected one, so always report
+        the resulting state instead of what was requested.
+        """
+        mode_label = self.MODE_LABELS.get(self.controller.mode, "Normal")
+        selected_label = self.MODE_LABELS.get(self.controller.base_mode, "Normal")
+        override_label = self.MODE_LABELS.get(self.controller.override_mode, "None")
+
+        self.client.publish(STATUS_TOPIC, mode_label, retain=True)
+        self.client.publish(SELECTED_STATUS_TOPIC, selected_label, retain=True)
+        self.client.publish(OVERRIDE_STATUS_TOPIC, override_label, retain=True)
+        self.logger.info(f"[MQTT] Battery mode: {mode_label} (selected: {selected_label}, override: {override_label})")
+
+    def _parse_mode(self, payload: str) -> int | None:
+        if payload in self.MODE_VALUES:
+            return self.MODE_VALUES[payload]
+        if payload.isdigit() and int(payload) in self.MODE_LABELS:
+            return int(payload)
+        return None
 
     def on_mqtt_message(self,client, userdata, msg):
-        if msg.topic == "mmbc/control/batterymode":
-            payload = msg.payload.decode().strip().lower()
-            if payload in self.MODE_VALUES:
-                mode = self.MODE_VALUES[payload]
-            elif payload.isdigit() and int(payload) in self.MODE_LABELS:
-                mode = int(payload)
-            else:
-                mode = 1  # Default to normal if invalid
-                self.logger.warning(f"[MQTT] Invalid battery mode received: {payload}. Defaulting to 'normal'.")
+        payload = msg.payload.decode().strip().lower()
+        if msg.topic == CONTROL_TOPIC:
+            self._handle_mode_command(payload)
+        elif msg.topic == OVERRIDE_TOPIC:
+            self._handle_override_command(payload)
 
-            self.controller.set_battery_mode(mode)
-            # The controller can refuse a mode (e.g. selfcontrol or evcc when unavailable),
-            # so report back what it actually runs instead of what was requested.
-            label = self.MODE_LABELS.get(self.controller.mode, "Normal")
-            self.client.publish("mmbc/status/batterymode", label, retain=True)
-            self.logger.info(f"[MQTT] Batterymode set to: {label}")
+    def _handle_mode_command(self, payload: str):
+        mode = self._parse_mode(payload)
+        if mode is None:
+            mode = BATTERY_NORMAL  # Default to normal if invalid
+            self.logger.warning(f"[MQTT] Invalid battery mode received: {payload}. Defaulting to 'normal'.")
+
+        self.controller.set_battery_mode(mode)
+        self._publish_mode_state()
+
+    def _handle_override_command(self, payload: str):
+        """Temporary Hold/Charge from an external system, EVCC in practice.
+
+        EVCC forces Hold while it fast-charges a car and sends Normal (`1`) when it
+        is done. It does not know which mode was selected here, so that release
+        returns MMBC to the selected mode instead of forcing Normal.
+        """
+        if payload in self.RELEASE_PAYLOADS:
+            self.controller.set_override_mode(None)
+            self._publish_mode_state()
+            return
+
+        mode = self._parse_mode(payload)
+        if mode is None or mode not in OVERRIDE_MODES:
+            self.logger.warning(f"[MQTT] Invalid battery mode override received: {payload}. Ignoring it.")
+            return
+
+        self.controller.set_override_mode(mode)
+        self._publish_mode_state()
     def start(self):
         try:
             if MQTT_USERNAME and MQTT_PASSWORD:
@@ -67,8 +112,9 @@ class MqttPublisher:
             self.client.loop_start()
             if MQTT_HA_DISCOVERY:
                 self.publish_discovery_config()
-            self.client.subscribe("mmbc/control/batterymode")
-            self._publish_initial_mode()
+            self.client.subscribe(CONTROL_TOPIC)
+            self.client.subscribe(OVERRIDE_TOPIC)
+            self._publish_mode_state()
             self.running = True
             self.thread.start()
         except Exception as e:
@@ -183,8 +229,8 @@ class MqttPublisher:
         switch_payload = {
             "name": "MMBC Battery Mode",
             "unique_id": "mmbc_batterymode_select",
-            "state_topic": "mmbc/status/batterymode",
-            "command_topic": "mmbc/control/batterymode",
+            "state_topic": STATUS_TOPIC,
+            "command_topic": CONTROL_TOPIC,
             "options": ["Normal", "Hold", "Charge"]
                        + (["Selfcontrol"] if self.controller.self_control_available else [])
                        + (["Evcc"] if self.controller.evcc_available else []),
@@ -201,6 +247,42 @@ class MqttPublisher:
             json.dumps(switch_payload),
             retain=True
         )
+
+        # The select above shows the mode that is running, which can be an override.
+        # These two show where it comes from.
+        mode_sensors = [
+            {
+                "name": "Selected Battery Mode",
+                "key": "selectedmode",
+                "state_topic": SELECTED_STATUS_TOPIC,
+                "icon": "mdi:battery-heart-variant"
+            },
+            {
+                "name": "Battery Mode Override",
+                "key": "modeoverride",
+                "state_topic": OVERRIDE_STATUS_TOPIC,
+                "icon": "mdi:battery-lock"
+            }
+        ]
+        for sensor in mode_sensors:
+            payload = {
+                "name": sensor["name"],
+                "state_topic": sensor["state_topic"],
+                "unique_id": f"{DEVICE_ID}_{sensor['key']}",
+                "icon": sensor["icon"],
+                "entity_category": "diagnostic",
+                "device": {
+                    "identifiers": [DEVICE_ID],
+                    "name": DEVICE_NAME,
+                    "manufacturer": "MMBC",
+                    "model": "VirtualBattery"
+                }
+            }
+            self.client.publish(
+                f"{HA_DISCOVERY_PREFIX}/sensor/{DEVICE_ID}_{sensor['key']}/config",
+                json.dumps(payload),
+                retain=True
+            )
 
         self.publish_evcc_discovery_config()
 

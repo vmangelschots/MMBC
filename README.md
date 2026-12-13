@@ -101,7 +101,10 @@ This section describes all MQTT topics used by MMBC for integration with Home As
 | `mmbc/virtual/state`                     | 🔼 Publish    | Measured battery state                                           | `"charging"`, `"discharging"`, `"idle"`  | Yes           |
 |                                          |               |                                                                  |                                          |               |
 | `mmbc/control/batterymode`              | 🔽 Subscribe  | Battery mode override (label or number)                          | `"Normal"`, `"Hold"`, `"Charge"`, `"Selfcontrol"`, `"Evcc"` | No  |
-| `mmbc/status/batterymode`               | 🔼 Publish    | Battery mode MMBC actually runs (label format)                   | `"Normal"`, `"Hold"`, `"Charge"`, `"Selfcontrol"`, `"Evcc"` | Yes |
+| `mmbc/status/batterymode`               | 🔼 Publish    | Battery mode MMBC actually runs (label format), including an override | `"Normal"`, `"Hold"`, `"Charge"`, `"Selfcontrol"`, `"Evcc"` | Yes |
+| `mmbc/status/selectedmode`              | 🔼 Publish    | Battery mode selected via `mmbc/control/batterymode`             | `"Normal"`, `"Hold"`, `"Charge"`, `"Selfcontrol"`, `"Evcc"` | Yes |
+| `mmbc/control/override`                 | 🔽 Subscribe  | Temporary override on top of the selected mode (see below)       | `"Hold"`/`2`, `"Charge"`/`3`; `"Normal"`/`1`, `"none"`, `"off"`, `"release"` or empty releases it | No |
+| `mmbc/status/override`                  | 🔼 Publish    | Active override                                                  | `"Hold"`, `"Charge"`, `"None"`           | Yes           |
 |                                          |               |                                                                  |                                          |               |
 | `mmbc/virtual/charged_energy`           | 🔼 Publish    | Total energy charged into the battery (kWh)                      | float (e.g. `123.456`)                   | No            |
 | `mmbc/virtual/discharged_energy`        | 🔼 Publish    | Total energy discharged from the battery (kWh)                   | float (e.g. `98.765`)                    | No            |
@@ -109,7 +112,7 @@ This section describes all MQTT topics used by MMBC for integration with Home As
 | `mmbc/virtual/target_action`            | 🔼 Publish    | What MMBC last told the batteries to do                          | `"charge"`, `"discharge"`, `"idle"`, `"selfcontrol"` | No |
 | `mmbc/virtual/target_power`             | 🔼 Publish    | Total target power (W), same sign convention as `power`          | integer (e.g. `-3200`)                   | No            |
 |                                          |               |                                                                  |                                          |               |
-| `mmbc/virtual/evcc/action`              | 🔼 Publish    | Action EVCC suggests                                             | `"charge"`, `"hold"`, `"discharge"`, `"unavailable"` | No |
+| `mmbc/virtual/evcc/action`              | 🔼 Publish    | Action EVCC suggests                                             | `"charge"`, `"holddischarge"`, `"discharge"`, `"unavailable"` | No |
 | `mmbc/virtual/evcc/charge`              | 🔼 Publish    | Charge power EVCC suggests (W)                                   | integer (e.g. `3200`)                    | No            |
 | `mmbc/virtual/evcc/discharge`           | 🔼 Publish    | Discharge power EVCC suggests (W)                                | integer (e.g. `1416`)                    | No            |
 | `mmbc/virtual/evcc/actionable`          | 🔼 Publish    | Whether EVCC marked the suggestion as actionable                 | `"ON"` / `"OFF"`                         | No            |
@@ -132,8 +135,16 @@ The `batterymode` control and status topics use the following labels:
 - `"Normal"`: Battery can charge and discharge based on grid power
 - `"Hold"`: Battery can charge from excess solar, but discharging is blocked
 - `"Charge"`: Battery is forced to charge at full power, regardless of grid import/export
-- `"Selfcontrol"`: MMBC releases Modbus control and lets the battery manage itself (default on startup)
+- `"Selfcontrol"`: MMBC releases Modbus control and lets the battery manage itself (only offered when `SELF_CONTROL_AVAILABLE` is not `false`)
 - `"Evcc"`: MMBC follows the suggestions of the EVCC optimizer (only offered when `EVCC_HOST` is set)
+
+MMBC starts in `"Normal"` mode.
+
+### Temporary Override
+
+An external system can force `"Hold"` or `"Charge"` for a while via `mmbc/control/override`, without knowing which mode was selected. EVCC uses this to block discharging while it fast-charges a car. Releasing the override (`"Normal"`, `1`, `"none"`, `"off"`, `"release"` or an empty payload) returns MMBC to the **selected** mode, so a Selfcontrol or Evcc selection survives the override.
+
+Selecting a mode on `mmbc/control/batterymode` while an override is active drops the override. In Home Assistant, the `Battery Mode` select shows the mode that is running; the `Selected Battery Mode` and `Battery Mode Override` diagnostic sensors show where it comes from.
 
 ---
 
@@ -151,7 +162,7 @@ MMBC reads `<EVCC_HOST>/api/state` and picks up the `suggestion` of your battery
 
 ```json
 {"name": "db:14", "title": "Combined Marstek", "controllable": true,
- "suggestion": {"action": "hold", "charge": 0, "discharge": 0, "actionable": true}}
+ "suggestion": {"action": "holddischarge", "charge": 0, "discharge": 0, "actionable": true}}
 ```
 
 `EVCC_BATTERY_NAME` matches either the `name` (`db:14`) or the `title` (`Combined Marstek`).
@@ -159,7 +170,7 @@ MMBC reads `<EVCC_HOST>/api/state` and picks up the `suggestion` of your battery
 | Suggestion  | What MMBC does |
 |-------------|----------------|
 | `charge`    | Charges at the suggested power, from the grid if needed — but never below the solar surplus that is already available |
-| `hold`      | Never discharges, **but a solar surplus is still used to charge** |
+| `holddischarge` | Never discharges, **but a solar surplus is still used to charge** |
 | `discharge` | Covers house consumption up to the suggested power. Never discharges into the grid |
 | anything else, `actionable: false`, or no answer from EVCC | Behaves like **Normal** mode |
 

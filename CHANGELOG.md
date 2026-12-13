@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Temporary mode override** over MQTT (`mmbc/control/override`): an external system such as EVCC can force `Hold` or `Charge` on top of the selected mode. Releasing it returns MMBC to the mode that was selected instead of forcing Normal. The selected mode and the override are published on `mmbc/status/selectedmode` and `mmbc/status/override`, and as two diagnostic sensors in Home Assistant.
+
+### Changed
+- EVCC renamed its `hold` battery suggestion to `holddischarge`. Both are accepted.
+
 ## [2.0.0] - 2026-07-26
 
 ### Added
