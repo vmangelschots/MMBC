@@ -36,6 +36,8 @@ Behaviour is specified in `openspec/specs/<capability>/spec.md` (battery-control
 
 `.github/workflows/ci.yml` runs ruff, pytest and OpenSpec validation, then builds the multi-arch Docker image. Pull requests only build (amd64), pushes to `main` publish `:edge`, and a `vX.Y.Z` tag publishes `:X.Y.Z`, `:X.Y`, `:latest` and creates a GitHub release from the matching `CHANGELOG.md` section (the release job fails if that section is missing). The version is the git tag; the image gets it as `MMBC_VERSION`. Dependencies in `requirements.txt` are pinned and updated by Dependabot. Record user-facing changes under `## [Unreleased]` in `CHANGELOG.md`.
 
+**Home Assistant add-on**: lives in a separate repo, `../mmbc-ha-addon` (github.com/vmangelschots/mmbc-ha-addon). Its `mmbc/config.yaml` has `image: ghcr.io/vmangelschots/mmbc` and a `version` that Home Assistant uses as the image tag, so it must equal a released `X.Y.Z`; bump it (plus `mmbc/CHANGELOG.md`) after each release. Every new or renamed setting must also be added to the add-on's `options`/`schema` — the add-on writes it to `/data/options.json` with native types (bools, ints), and omits optional keys without a value. Unused battery slots arrive as an empty IP with address 1.
+
 ## Configuration
 
 Config is loaded by `core/config_loader.py`, which first checks `/data/options.json` (Home Assistant add-on format) then falls back to environment variables. See `.env.example` for all available keys.

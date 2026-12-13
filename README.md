@@ -219,6 +219,8 @@ The tests run against stub batteries and meters, no hardware needed. The intende
 
 CI then publishes `ghcr.io/vmangelschots/mmbc:X.Y.Z`, `:X.Y` and `:latest`, and creates a GitHub release with the changelog section as notes. Every push to `main` publishes `:edge`.
 
+3. Once the image is published, set `version` in the [Home Assistant add-on](https://github.com/vmangelschots/mmbc-ha-addon)'s `mmbc/config.yaml` to `X.Y.Z` and add an entry to its `mmbc/CHANGELOG.md`. Home Assistant pulls the image tag that matches the add-on version, so add-on users only get a release after this step.
+
 ---
 
 ## 🌟 Roadmap / Wishlist

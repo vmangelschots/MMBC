@@ -7,7 +7,9 @@ context: |
   MQTT topic names and payloads are a public interface used by Home Assistant
   and EVCC: renaming or removing one is a breaking change and needs a major
   version bump. Settings must work both from the environment and from the Home
-  Assistant add-on's /data/options.json.
+  Assistant add-on's /data/options.json (native JSON types). The add-on lives
+  in the separate repo ../mmbc-ha-addon; a new or renamed setting must be added
+  to its mmbc/config.yaml options/schema as well.
   Write all artifacts in English.
 
 rules:
@@ -15,6 +17,7 @@ rules:
     - State whether the change breaks the MQTT interface or configuration, and the resulting version bump
   tasks:
     - Include tasks for tests, CHANGELOG.md, README.md and CLAUDE.md when behaviour or interfaces change
+    - Include a task for the Home Assistant add-on (../mmbc-ha-addon/mmbc/config.yaml) when settings change
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
