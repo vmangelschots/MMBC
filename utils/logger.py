@@ -1,7 +1,4 @@
 import logging
-import sys
-import os
-from logging.handlers import RotatingFileHandler
 
 _logger = {}
 

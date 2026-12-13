@@ -1,7 +1,7 @@
 import time
 import threading
 import paho.mqtt.client as mqtt
-from core.config_loader import get_config_value
+from core.config_loader import get_config_bool, get_config_value
 from core.controller import BATTERY_EVCC, BATTERY_NORMAL, OVERRIDE_MODES
 import os
 import json
@@ -14,7 +14,7 @@ MQTT_HOST = get_config_value("MQTT_HOST","localhost")
 MQTT_PORT = int(get_config_value("MQTT_PORT", 1883))
 MQTT_TOPIC_PREFIX = get_config_value("MQTT_TOPIC_PREFIX","mmbc/virtual")
 
-MQTT_HA_DISCOVERY = True #get_config_value("MQTT_HA_DISCOVERY", "true").lower() == "true" TODO: Fix this in the future
+MQTT_HA_DISCOVERY = get_config_bool("MQTT_HA_DISCOVERY", True)
 MQTT_USERNAME = get_config_value("MQTT_USERNAME")
 MQTT_PASSWORD = get_config_value("MQTT_PASSWORD")
 
@@ -33,7 +33,12 @@ class MqttPublisher:
         self.controller = controller
         self.batteries = batteries
         self.interval = interval
-        self.client = mqtt.Client(client_id=f"mmbc-pub-{os.getpid()}")
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"mmbc-pub-{os.getpid()}")
+        self.client.on_connect = self.on_mqtt_connect
+        self.client.on_disconnect = self.on_mqtt_disconnect
+        self.client.on_message = self.on_mqtt_message
+        # paho reconnects by itself while its loop runs; back off up to a minute.
+        self.client.reconnect_delay_set(min_delay=1, max_delay=60)
 
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.running = False
@@ -103,27 +108,38 @@ class MqttPublisher:
 
         self.controller.set_override_mode(mode)
         self._publish_mode_state()
+
+    def on_mqtt_connect(self, client, userdata, flags, reason_code, properties):
+        """Runs after every (re)connect: subscriptions and discovery do not survive one."""
+        if reason_code.is_failure:
+            self.logger.error(f"[MQTT] Connection to {MQTT_HOST}:{MQTT_PORT} refused: {reason_code}")
+            return
+        self.logger.info(f"[MQTT] Connected to {MQTT_HOST}:{MQTT_PORT}")
+        if MQTT_HA_DISCOVERY:
+            self.publish_discovery_config()
+        client.subscribe(CONTROL_TOPIC)
+        client.subscribe(OVERRIDE_TOPIC)
+        self._publish_mode_state()
+
+    def on_mqtt_disconnect(self, client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            self.logger.warning(f"[MQTT] Disconnected ({reason_code}), reconnecting")
+
     def start(self):
-        try:
-            if MQTT_USERNAME and MQTT_PASSWORD:
-                self.client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
-            self.client.connect(MQTT_HOST, MQTT_PORT, 60)
-            self.client.on_message = self.on_mqtt_message
-            self.client.loop_start()
-            if MQTT_HA_DISCOVERY:
-                self.publish_discovery_config()
-            self.client.subscribe(CONTROL_TOPIC)
-            self.client.subscribe(OVERRIDE_TOPIC)
-            self._publish_mode_state()
-            self.running = True
-            self.thread.start()
-        except Exception as e:
-            self.logger.error(f"[MQTT] Failed to connect: {e}")
+        if MQTT_USERNAME and MQTT_PASSWORD:
+            self.client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
+        # connect_async + loop_start keeps retrying in the background, also when the
+        # broker is not reachable yet at startup.
+        self.client.connect_async(MQTT_HOST, MQTT_PORT, 60)
+        self.client.loop_start()
+        self.running = True
+        self.thread.start()
 
     def stop(self):
         self.running = False
         self.client.loop_stop()
         self.client.disconnect()
+
     def publish_discovery_config(self):
         sensors = [
             {
@@ -372,6 +388,7 @@ class MqttPublisher:
         self.client.publish(f"{prefix}/discharge", suggestion.discharge)
         self.client.publish(f"{prefix}/actionable", "ON" if suggestion.actionable else "OFF")
         self.client.publish(f"{prefix}/following", "ON" if following else "OFF")
+
     def _run(self):
         while self.running:
             try:
@@ -383,7 +400,6 @@ class MqttPublisher:
                 index = 0
                 for battery in self.batteries:
                     index += 1
-                    name = battery.name
                     soc = battery.get_soc()
                     power = battery.get_current_wattage()
                     charged = battery.get_total_charged_kwh()
@@ -424,6 +440,6 @@ class MqttPublisher:
                 self._publish_evcc_state()
 
             except Exception as e:
-                print(f"[MQTT] Error during publish: {e}")
+                self.logger.error(f"[MQTT] Error during publish: {e}")
 
             time.sleep(self.interval)

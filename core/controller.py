@@ -1,12 +1,10 @@
+import threading
 import time
 from interfaces.meter_interface import MeterInterface
 from interfaces.battery_interface import BatteryInterface
 from interfaces.optimizer_interface import OptimizerInterface
 from utils.logger import get_logger
 
-
-import signal
-import sys
 
 BATTERY_NORMAL = 1
 BATTERY_HOLD = 2
@@ -24,7 +22,16 @@ EVCC_DISCHARGE = "discharge"
 EVCC_HOLD = ("holddischarge", "hold")
 
 class Controller:
-    def __init__(self, meter: MeterInterface, batteries: list[BatteryInterface], interval_seconds: int = 5, initial_mode: int = BATTERY_NORMAL, self_control_available: bool = True, grid_max_import: int | None = None, optimizer: OptimizerInterface | None = None):
+    def __init__(
+        self,
+        meter: MeterInterface | None,
+        batteries: list[BatteryInterface],
+        interval_seconds: int = 5,
+        initial_mode: int = BATTERY_NORMAL,
+        self_control_available: bool = True,
+        grid_max_import: int | None = None,
+        optimizer: OptimizerInterface | None = None,
+    ):
         self.meter = meter
         self.batteries = batteries
         self.interval = interval_seconds
@@ -47,45 +54,63 @@ class Controller:
         self.override_mode = None  # temporary external override (EVCC), None = none
         self.mode = None  # the mode actually running, set by _apply_mode()
         self.logger = get_logger('Controller')
+        # Mode changes arrive on the MQTT thread. The lock keeps them from running in
+        # the middle of a control cycle, so a cycle never writes setpoints to a
+        # battery that was just released, or with a half-applied mode.
+        self._lock = threading.RLock()
         if self.grid_max_import is not None:
             if self.meter:
                 self.logger.info(f"Grid import limit active: charging is capped to keep grid import below {self.grid_max_import}W")
             else:
-                self.logger.warning(f"Grid import limit set to {self.grid_max_import}W but no meter is configured. House consumption is unknown, so total charge power is capped at the limit itself.")
+                self.logger.warning(
+                    f"Grid import limit set to {self.grid_max_import}W but no meter is configured. "
+                    "House consumption is unknown, so total charge power is capped at the limit itself."
+                )
         self.set_battery_mode(initial_mode)
 
     def run_forever(self):
         while True:
-            now = time.time()
-            if self.meter:
-                net_power = self.meter.get_net_power() # Get the net power from the meter
-            else:
-                net_power = 0
-
-            #calculate the total battery power and adjust the net power accordingly
-            battery_power = sum(b.get_current_wattage() for b in self.batteries) # 
-            adjusted_power = net_power + battery_power
-            self.logger.info(f"net: {net_power}W | adjusted: {adjusted_power}W")
-            
-            for b in self.batteries:
-                self.logger.info(f" {b.name}: {b.get_soc()}% @ {b.get_current_wattage()}W")
-
-            flow = DISCHARGING if adjusted_power > 0 else CHARGING
-            power = abs(adjusted_power)
-
-            if self.mode == BATTERY_NORMAL:
-                self._run_normal(adjusted_power, power, flow)
-            elif self.mode == BATTERY_HOLD:
-                self._run_hold(adjusted_power, power, flow)
-            #the easiest case: Just charge all batteries
-            elif self.mode == BATTERY_CHARGE:
-                self._charge_all(adjusted_power)
-            elif self.mode == BATTERY_EVCC:
-                self._run_evcc(adjusted_power, power, flow)
-            elif self.mode == BATTERY_SELFCONTROL:
-                # do nothing, let the batteries control themselves
-                self._record_action("selfcontrol", 0)
+            try:
+                self.run_once()
+            except Exception:
+                # A failed read (e.g. a battery that does not answer) must not stop
+                # the controller: log it and try again next cycle.
+                self.logger.exception("Control cycle failed, retrying next cycle")
             time.sleep(self.interval)
+
+    def run_once(self):
+        """Run one control cycle: read the grid, decide, write the setpoints."""
+        with self._lock:
+            self._run_cycle()
+
+    def _run_cycle(self):
+        if self.mode == BATTERY_SELFCONTROL:
+            # do nothing, let the batteries control themselves
+            self._record_action("selfcontrol", 0)
+            return
+
+        net_power = self.meter.get_net_power() if self.meter else 0
+
+        # The meter sees the house minus what the batteries deliver, so add the
+        # battery power back to get the house consumption on its own.
+        battery_power = sum(b.get_current_wattage() for b in self.batteries)
+        adjusted_power = net_power + battery_power
+        self.logger.info(f"net: {net_power}W | adjusted: {adjusted_power}W")
+
+        for b in self.batteries:
+            self.logger.info(f" {b.name}: {b.get_soc()}% @ {b.get_current_wattage()}W")
+
+        flow = DISCHARGING if adjusted_power > 0 else CHARGING
+        power = abs(adjusted_power)
+
+        if self.mode == BATTERY_NORMAL:
+            self._run_normal(adjusted_power, power, flow)
+        elif self.mode == BATTERY_HOLD:
+            self._run_hold(adjusted_power, power, flow)
+        elif self.mode == BATTERY_CHARGE:
+            self._charge_all(adjusted_power)
+        elif self.mode == BATTERY_EVCC:
+            self._run_evcc(adjusted_power, power, flow)
 
     def _in_deadband(self, adjusted_power: int) -> bool:
         """True when the grid is close enough to zero that acting on it is not worth it."""
@@ -168,22 +193,6 @@ class Controller:
             self.logger.info(f"EVCC suggests '{suggestion.action}', treating it as normal mode")
 
 
-    def _select_target(self, mode: str) -> BatteryInterface | None:
-        candidates = []
-        for b in self.batteries:
-            soc = b.get_soc()
-            if mode == CHARGING and soc < self.CHARGE_MAX_SOC:
-                candidates.append((b, soc))
-            elif mode == DISCHARGING and soc > self.DISCHARGE_MIN_SOC:
-                candidates.append((b, soc))
-
-        if not candidates:
-            return None
-
-        return min(candidates, key=lambda x: x[1])[0] if mode == CHARGING else max(candidates, key=lambda x: x[1])[0]
-
- 
-
     def _idle_others(self, active: list[BatteryInterface]):
         for b in self.batteries:
             if b not in active:
@@ -198,6 +207,7 @@ class Controller:
         """Remember the last decision so it can be published over MQTT."""
         self.last_action = action
         self.last_action_power = power
+
     @property
     def evcc_available(self) -> bool:
         return self.optimizer is not None
@@ -214,12 +224,13 @@ class Controller:
 
     def set_battery_mode(self, mode: int = BATTERY_NORMAL):
         """Select the mode MMBC runs. Also drops any external override."""
-        mode = self._resolve_mode(mode)
-        if self.override_mode is not None:
-            self.logger.info(f"Mode {mode} selected while external override {self.override_mode} was active. Dropping the override.")
-            self.override_mode = None
-        self.base_mode = mode
-        self._apply_mode()
+        with self._lock:
+            mode = self._resolve_mode(mode)
+            if self.override_mode is not None:
+                self.logger.info(f"Mode {mode} selected while external override {self.override_mode} was active. Dropping the override.")
+                self.override_mode = None
+            self.base_mode = mode
+            self._apply_mode()
 
     def set_override_mode(self, mode: int | None):
         """Temporarily force Hold or Charge on top of the selected mode.
@@ -232,15 +243,16 @@ class Controller:
         if mode is not None and mode not in OVERRIDE_MODES:
             self.logger.warning(f"Ignoring override mode {mode}: only Hold ({BATTERY_HOLD}) and Charge ({BATTERY_CHARGE}) can be forced externally.")
             return
-        if mode == self.override_mode:
-            return
+        with self._lock:
+            if mode == self.override_mode:
+                return
 
-        self.override_mode = mode
-        if mode is None:
-            self.logger.info(f"External override released, returning to selected mode {self.base_mode}.")
-        else:
-            self.logger.info(f"External override set to mode {mode}, selected mode {self.base_mode} is remembered.")
-        self._apply_mode()
+            self.override_mode = mode
+            if mode is None:
+                self.logger.info(f"External override released, returning to selected mode {self.base_mode}.")
+            else:
+                self.logger.info(f"External override set to mode {mode}, selected mode {self.base_mode} is remembered.")
+            self._apply_mode()
 
     def _apply_mode(self):
         """Run the override if there is one, otherwise the selected mode."""
@@ -257,17 +269,17 @@ class Controller:
             self.logger.info("Self-control mode enabled. All batteries will control themselves.")
         else:
             for b in self.batteries:
-                b.aquire_control()
+                b.acquire_control()
             self.logger.info(f"Battery mode set to {mode}. All batteries will follow this mode.")
         self.mode = mode
+
     def shutdown_all(self):
         for b in self.batteries:
-            if hasattr(b, "shutdown"):
-                b.shutdown()
-    
+            b.shutdown()
+
     def _get_batteries_priority_list(self, mode: int) -> list[BatteryInterface]:
         now = time.time()
-        
+
         if (now - self.last_priority_selection_time < self.selection_interval and
             self.cached_priority_targets and
             all(self._battery_is_eligible(b, mode) for b in self.cached_priority_targets)):
@@ -320,7 +332,10 @@ class Controller:
             return
 
         if headroom is not None and power_per_battery < self.CHARGE_LIMIT:
-            self.logger.info(f"Grid import limit {self.grid_max_import}W: house is using {house_power}W, charging {len(self.batteries)} batteries at {power_per_battery}W each")
+            self.logger.info(
+                f"Grid import limit {self.grid_max_import}W: house is using {house_power}W, "
+                f"charging {len(self.batteries)} batteries at {power_per_battery}W each"
+            )
 
         self._record_action("charge", power_per_battery * len(self.batteries))
         for b in self.batteries:
@@ -351,7 +366,7 @@ class Controller:
             battery = target_batteries[i]
             battery.charge(power_per_battery)
         self._idle_others(target_batteries[:number_of_batteries_to_charge])
-        
+
     def _discharge(self,power: int):
         if power <= 0:
             self.logger.debug("No discharge power requested")
@@ -377,7 +392,7 @@ class Controller:
             battery = target_batteries[i]
             battery.discharge(power_per_battery)
         self._idle_others(target_batteries[:number_of_batteries_to_discharge])
-    
+
     def _battery_is_eligible(self, b: BatteryInterface, mode: int) -> bool:
         soc = b.get_soc()
         if mode == CHARGING:
