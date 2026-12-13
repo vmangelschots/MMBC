@@ -9,8 +9,12 @@ MMBC (Multiple Marstek Battery Controller) is a Python daemon that reads live po
 ## Running the Project
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
+# Install dependencies (runtime + ruff + pytest)
+pip install -r requirements-dev.txt
+
+# Lint and test (CI runs exactly these)
+ruff check .
+pytest
 
 # Copy and configure environment
 cp .env.example .env
@@ -18,19 +22,22 @@ cp .env.example .env
 # Run the controller
 python mmbc.py
 
-
 # Run via Docker
 docker run --env-file .env --restart unless-stopped ghcr.io/vmangelschots/mmbc:latest
 ```
 
-There are no automated tests in this project.
+Tests live in `tests/` and use the stub battery/meter/optimizer in `tests/conftest.py`; drive the controller with `Controller.run_once()`. Add a test for every behaviour change.
+
+## CI/CD and releases
+
+`.github/workflows/ci.yml` runs ruff + pytest, then builds the multi-arch Docker image. Pull requests only build (amd64), pushes to `main` publish `:edge`, and a `vX.Y.Z` tag publishes `:X.Y.Z`, `:X.Y`, `:latest` and creates a GitHub release from the matching `CHANGELOG.md` section (the release job fails if that section is missing). The version is the git tag; the image gets it as `MMBC_VERSION`. Dependencies in `requirements.txt` are pinned and updated by Dependabot. Record user-facing changes under `## [Unreleased]` in `CHANGELOG.md`.
 
 ## Configuration
 
 Config is loaded by `core/config_loader.py`, which first checks `/data/options.json` (Home Assistant add-on format) then falls back to environment variables. See `.env.example` for all available keys.
 
 Required env vars: `BATTERY_1_IP`, `BATTERY_1_ADDRESS`  
-Optional: `BATTERY_2_*`, `BATTERY_3_*`, `P1_HOST`, `MQTT_*`, `SELF_CONTROL_AVAILABLE`, `GRID_MAX_IMPORT_WATTS`, `EVCC_HOST`, `EVCC_BATTERY_NAME`, `EVCC_POLL_SECONDS`
+Optional: `BATTERY_1_PORT`, `BATTERY_2_*`, `BATTERY_3_*`, `P1_HOST`, `MQTT_*`, `SELF_CONTROL_AVAILABLE`, `GRID_MAX_IMPORT_WATTS`, `EVCC_HOST`, `EVCC_BATTERY_NAME`, `EVCC_POLL_SECONDS`
 
 ## Architecture
 
@@ -58,6 +65,8 @@ The system has three layers connected through abstract interfaces:
 
 ## Key Implementation Notes
 
+- **Threading**: the control loop runs on the main thread, MQTT callbacks and the publisher loop on paho's/their own thread. `Controller._lock` serialises control cycles and mode changes; `VenusBattery._lock` serialises all Modbus requests (the pymodbus sync client is not thread-safe). `run_forever()` catches exceptions per cycle so a failed read never stops the daemon. MQTT subscriptions and discovery are (re)done in `on_mqtt_connect`, so they survive broker restarts.
+- **Config booleans**: use `get_config_bool()`; options.json holds real booleans, env holds strings.
 - **Control mode**: On startup, `VenusBattery` writes `0x55aa` to register 42000 to take Modbus control. `release()` writes `0x55bb`. The control mode register is re-checked every 60 seconds and reapplied if lost (battery may reset it after a power cycle).
 - **Power sign convention**: `get_current_wattage()` returns positive for discharge, negative for charge. The meter's `get_net_power()` returns positive when importing from the grid.
 - **BATTERY_SELFCONTROL mode**: MMBC releases Modbus control and lets the battery manage itself. Startup mode is Normal. Any other mode takes Modbus control of all batteries.

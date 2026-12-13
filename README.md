@@ -22,6 +22,14 @@
 docker run --env-file .env --restart unless-stopped ghcr.io/vmangelschots/mmbc:latest
 ```
 
+Image tags:
+
+| Tag | What it is |
+|-----|------------|
+| `latest` | The most recent release |
+| `2.1.0`, `2.1` | A specific release, or the latest patch of a minor release |
+| `edge` | The current `main` branch, unreleased. May break. |
+
 Make sure to configure your `.env` file with:
 
 ```env
@@ -192,6 +200,26 @@ Notes:
 ---
 
 
+
+## 🛠️ Development
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+The tests run against stub batteries and meters, no hardware needed. CI runs the same checks on every pull request and push.
+
+### Releasing
+
+1. Move the `[Unreleased]` entries in `CHANGELOG.md` under a new `## [X.Y.Z] - YYYY-MM-DD` heading and merge that to `main`.
+2. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+CI then publishes `ghcr.io/vmangelschots/mmbc:X.Y.Z`, `:X.Y` and `:latest`, and creates a GitHub release with the changelog section as notes. Every push to `main` publishes `:edge`.
+
+---
 
 ## 🌟 Roadmap / Wishlist
 

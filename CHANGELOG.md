@@ -7,6 +7,16 @@
 
 ### Changed
 - EVCC renamed its `hold` battery suggestion to `holddischarge`. Both are accepted.
+- **Releases are tag-based.** A `vX.Y.Z` git tag publishes `:X.Y.Z`, `:X.Y` and `:latest`; every push to `main` publishes `:edge` (previously `:latest` was overwritten on every push). The `VERSION` file is gone, the version comes from the tag.
+- Dependencies are pinned and kept up to date by Dependabot.
+
+### Fixed
+- MQTT commands no longer stop working after the broker restarts: subscriptions and discovery are restored on every reconnect, and a broker that is down at startup is retried instead of disabling MQTT.
+- A failed battery read no longer stops the controller; the cycle is logged and retried.
+- The control loop and the MQTT publisher no longer use a battery's Modbus connection at the same time.
+- After a Modbus reconnect all setpoints are written again, so a battery that rebooted picks them up.
+- `MQTT_HA_DISCOVERY=false` and `SELF_CONTROL_AVAILABLE` work again, also from the Home Assistant add-on options.
+- `.env.example` works with `docker run --env-file`.
 
 ## [2.0.0] - 2026-07-26
 
